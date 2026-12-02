@@ -378,6 +378,7 @@
         const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbx4uVKauF-Dsbe22DHZYnb1nPGoOVQoOcLbhJQD01Xnvf1QP2bOBi8kkJhNco-Dz5qjog/exec';
 
         let currentUser = null;
+        let currentBulan = '';
         let uploadedFilesBase64 = [];
         let initAmanahList = [];
         let initDaiList = []; 
@@ -385,6 +386,16 @@
         
         let serverTimeOffsetMs = 0; 
         let countdownInterval;
+
+        function escapeAttr(str) {
+            if (str === undefined || str === null) return '';
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;');
+        }
 
         function callBackend(action, data, onSuccess, onFail) {
             fetch(SCRIPT_URL, {
@@ -475,7 +486,7 @@
                         let datalistHtml = '';
                         initDaiList.forEach(d => {
                             if (d.id && d.id.trim() !== '') {
-                                datalistHtml += `<option value="${d.id} - ${d.nama}">`;
+                                datalistHtml += `<option value="${escapeAttr(d.id + ' - ' + d.nama)}">`;
                             }
                         });
                     
@@ -630,12 +641,20 @@
             });
         }
 
+        function setFieldVal(id, val) {
+            let el = document.getElementById(id);
+            if (!el) return;
+            el.value = (val !== undefined && val !== null) ? val : '';
+        }
+
         function setupForm(bulan, histData, latestKarya) {
+            currentBulan = bulan;
             document.getElementById('lbl_nama').innerText = currentUser.nama_dai;
             document.getElementById('lbl_penempatan').innerText = currentUser.penempatan || '-';
             document.getElementById('lbl_bulan').innerText = bulan;
             
             document.getElementById('laporan-form').reset();
+            document.getElementById('existing_file_urls').value = '';
             document.getElementById('file_preview').innerHTML = '';
             uploadedFilesBase64 = [];
             document.getElementById('file_exist_notice').classList.add('hidden');
@@ -659,21 +678,33 @@
             if(histData) {
                 Swal.fire({title: 'Data Ditemukan', text: 'Riwayat form bulan ini dimuat.', icon: 'info', timer: 1500});
                 
-                if(histData.upload_persetujuan) {
+                if(histData.upload_persetujuan && histData.upload_persetujuan.trim() !== '') {
                     document.getElementById('existing_file_urls').value = histData.upload_persetujuan;
                     document.getElementById('file_exist_notice').classList.remove('hidden');
                 }
                 
-                if(histData.amanah) document.getElementById('amanah').value = histData.amanah;
-                document.getElementById('waktu_berkantor_jam').value = histData.waktu_berkantor_jam || '';
-                document.getElementById('khotbah_jumat').value = histData.khotbah_jumat || '';
-                document.getElementById('taklim_tablig').value = histData.taklim_tablig || '';
-                document.getElementById('kegiatan_lainnya').value = histData.kegiatan_lainnya || '';
-                document.getElementById('ketidakhadiran_tarbiyah').value = histData.ketidakhadiran_tarbiyah || '';
+                if(histData.amanah && histData.amanah.trim() !== '') {
+                    let savedAmanah = histData.amanah.trim();
+                    let hasOption = Array.from(selAmanah.options).some(opt => opt.value === savedAmanah);
+                    if (!hasOption) selAmanah.add(new Option(savedAmanah, savedAmanah));
+                    selAmanah.value = savedAmanah;
+                }
+                setFieldVal('waktu_berkantor_jam', histData.waktu_berkantor_jam);
+                setFieldVal('khotbah_jumat', histData.khotbah_jumat);
+                setFieldVal('taklim_tablig', histData.taklim_tablig);
+                setFieldVal('kegiatan_lainnya', histData.kegiatan_lainnya);
+                setFieldVal('ketidakhadiran_tarbiyah', histData.ketidakhadiran_tarbiyah);
 
-                if(parseInt(histData.c1_halaqah) > 0) addHalaqahTarbiyah(histData.c1_peserta, histData.c1_aktif);
-                if(parseInt(histData.c2_dirosa_halaqah) > 0) addHalaqahQuran('Dirosa', histData.c2_dirosa_peserta, histData.c2_dirosa_aktif);
-                if(parseInt(histData.c2_tahsin_halaqah) > 0) addHalaqahQuran('Tahsin', histData.c2_tahsin_peserta, histData.c2_tahsin_aktif);
+                let rebuiltTarb = rebuildHalaqahTarbiyah(histData.c1_rincian);
+                if(!rebuiltTarb && parseInt(histData.c1_halaqah) > 0) {
+                    addHalaqahTarbiyah(histData.c1_peserta, histData.c1_aktif, true);
+                }
+
+                let rebuiltQuran = rebuildHalaqahQuran(histData.c2_rincian);
+                if(!rebuiltQuran) {
+                    if(parseInt(histData.c2_dirosa_halaqah) > 0) addHalaqahQuran('Dirosa', histData.c2_dirosa_peserta, histData.c2_dirosa_aktif, true);
+                    if(parseInt(histData.c2_tahsin_halaqah) > 0) addHalaqahQuran('Tahsin', histData.c2_tahsin_peserta, histData.c2_tahsin_aktif, true);
+                }
 
                 rebuildSilaturahmi('silaturahmi_internal', histData.silaturahmi_internal_rincian);
                 rebuildSilaturahmi('silaturahmi_eksternal', histData.silaturahmi_eksternal_rincian);
@@ -681,7 +712,7 @@
                 if(histData.sharing_dai_rincian) rebuildSharing('sharing_dai_container', histData.sharing_dai_rincian);
             }
 
-            let sourceKarya = latestKarya || histData || null; 
+            let sourceKarya = histData || latestKarya || null; 
             if(sourceKarya) {
                 rebuildKarya('karya_quran', sourceKarya.a1_rincian);
                 rebuildKarya('karya_murabbi', sourceKarya.a2_rincian);
@@ -691,38 +722,80 @@
             }
         }
 
+        function rebuildHalaqahTarbiyah(text) {
+            if(!text || text.trim() === '' || text.trim() === '-') return false;
+            let built = false;
+            text.split(/\r?\n/).forEach(line => {
+                let l = line.trim();
+                if(!l) return;
+                let m = l.match(/Peserta:\s*(\d+)\s*-\s*Aktif:\s*(\d+)/i);
+                if(m) {
+                    addHalaqahTarbiyah(m[1], m[2], true);
+                    built = true;
+                }
+            });
+            return built;
+        }
+
+        function rebuildHalaqahQuran(text) {
+            if(!text || text.trim() === '' || text.trim() === '-') return false;
+            let built = false;
+            text.split(/\r?\n/).forEach(line => {
+                let l = line.trim();
+                if(!l) return;
+                let m = l.match(/^(Dirosa|Tahsin)\s*-\s*Peserta:\s*(\d+)\s*-\s*Aktif:\s*(\d+)$/i);
+                if(m) {
+                    let jenis = m[1].toLowerCase() === 'dirosa' ? 'Dirosa' : 'Tahsin';
+                    addHalaqahQuran(jenis, m[2], m[3], true);
+                    built = true;
+                }
+            });
+            return built;
+        }
+
         function rebuildKarya(containerId, text) {
-            if(!text || text === '-') return;
-            text.split('\n').forEach(line => {
-                if(line.trim()){ let p = line.split(' - '); addKaryaRow(containerId, p[0]||'', p[1]||''); }
+            if(!text || text.trim() === '' || text.trim() === '-') return;
+            text.split(/\r?\n/).forEach(line => {
+                let l = line.trim();
+                if(l){
+                    let idx = l.lastIndexOf(' - ');
+                    if (idx !== -1) {
+                        addKaryaRow(containerId, l.substring(0, idx).trim(), l.substring(idx + 3).trim(), true);
+                    } else {
+                        let p = l.split(' - ');
+                        addKaryaRow(containerId, p[0]||'', p[1]||'', true);
+                    }
+                }
             });
         }
         function rebuildSilaturahmi(containerId, text) {
-            if(!text || text === '-') return;
-            text.split('\n').forEach(line => {
-                if(line.trim()){ let p = line.split(' - '); addSilaRow(containerId, p[0]||'', p.slice(1).join(' - ')||''); }
+            if(!text || text.trim() === '' || text.trim() === '-') return;
+            text.split(/\r?\n/).forEach(line => {
+                let l = line.trim();
+                if(l){ let p = l.split(' - '); addSilaRow(containerId, p[0]||'', p.slice(1).join(' - ')||'', true); }
             });
         }
         function rebuildSharing(containerId, text) {
-            if(!text || text === '-') return;
-            text.split('\n').forEach(line => {
-                if(line.trim()){ 
-                    let p = line.split(' - '); 
+            if(!text || text.trim() === '' || text.trim() === '-') return;
+            text.split(/\r?\n/).forEach(line => {
+                let l = line.trim();
+                if(l){ 
+                    let p = l.split(' - '); 
                     if(p.length >= 3) {
                         let idNama = p[0] + ' - ' + p[1];
                         let hasil = p.slice(2).join(' - ');
-                        addSharingRow(containerId, idNama, hasil);
+                        addSharingRow(containerId, idNama, hasil, true);
                     } else if (p.length === 2) {
-                        addSharingRow(containerId, p[0], p[1]);
+                        addSharingRow(containerId, p[0], p[1], true);
                     }
                 }
             });
         }
 
-        function addKaryaRow(containerId, initNama='', initWa='') {
+        function addKaryaRow(containerId, initNama='', initWa='', isRebuild=false) {
             let container = document.getElementById(containerId);
             let rows = container.querySelectorAll('.karya-row');
-            if (rows.length > 0 && !initNama) {
+            if (rows.length > 0 && !isRebuild) {
                 let last = rows[rows.length - 1];
                 if (!last.querySelector('.k-nama').value.trim() || !last.querySelector('.k-wa').value.trim()) {
                     Swal.fire('Perhatian', 'Isi nama dan No WA pada baris sebelumnya terlebih dahulu.', 'warning'); return;
@@ -730,17 +803,17 @@
             }
             let html = `
                 <div class="flex gap-2 items-center karya-row mb-1">
-                    <input type="text" placeholder="Nama Lengkap" class="w-1/2 p-2 border rounded text-sm uppercase k-nama text-only" value="${initNama}" required>
-                    <input type="text" inputmode="numeric" placeholder="No WA (08...)" class="w-1/2 p-2 border rounded text-sm wa-validate numeric-only k-wa" value="${initWa}" required>
+                    <input type="text" placeholder="Nama Lengkap" class="w-1/2 p-2 border rounded text-sm uppercase k-nama text-only" value="${escapeAttr(initNama)}" required>
+                    <input type="text" inputmode="numeric" placeholder="No WA (08...)" class="w-1/2 p-2 border rounded text-sm wa-validate numeric-only k-wa" value="${escapeAttr(initWa)}" required>
                     <button type="button" onclick="this.parentElement.remove()" class="text-red-500 px-2 hover:text-red-700"><i class="fas fa-times"></i></button>
                 </div>`;
             container.insertAdjacentHTML('beforeend', html);
         }
 
-        function addSilaRow(containerId, initNama='', initHasil='') {
+        function addSilaRow(containerId, initNama='', initHasil='', isRebuild=false) {
             let container = document.getElementById(containerId);
             let rows = container.querySelectorAll('.sila-row');
-            if (rows.length > 0 && !initNama) {
+            if (rows.length > 0 && !isRebuild) {
                 let last = rows[rows.length - 1];
                 if (!last.querySelector('.s-nama').value.trim() || !last.querySelector('.s-hasil').value.trim()) {
                     Swal.fire('Perhatian', 'Isi Nama dan Hasil pada baris sebelumnya terlebih dahulu.', 'warning'); return;
@@ -748,18 +821,18 @@
             }
             let html = `
                 <div class="flex flex-col md:flex-row gap-2 items-start md:items-center sila-row mb-2 border-b pb-2">
-                    <input type="text" placeholder="Nama Tokoh/Instansi" class="w-full md:w-1/3 p-2 border rounded text-sm uppercase s-nama text-only" value="${initNama}" required>
-                    <input type="text" placeholder="Hasil Singkat" class="w-full md:flex-1 p-2 border rounded text-sm s-hasil" value="${initHasil}" required>
+                    <input type="text" placeholder="Nama Tokoh/Instansi" class="w-full md:w-1/3 p-2 border rounded text-sm uppercase s-nama text-only" value="${escapeAttr(initNama)}" required>
+                    <input type="text" placeholder="Hasil Singkat" class="w-full md:flex-1 p-2 border rounded text-sm s-hasil" value="${escapeAttr(initHasil)}" required>
                     <button type="button" onclick="this.parentElement.remove()" class="text-red-500 bg-red-50 p-2 rounded hover:bg-red-500 hover:text-white transition w-full md:w-auto"><i class="fas fa-trash"></i> Hapus</button>
                 </div>`;
             container.insertAdjacentHTML('beforeend', html);
         }
 
-        function addSharingRow(containerId, initDai='', initHasil='') {
+        function addSharingRow(containerId, initDai='', initHasil='', isRebuild=false) {
             let container = document.getElementById(containerId);
             let rows = container.querySelectorAll('.sharing-row');
             
-            if (rows.length > 0 && !initDai) {
+            if (rows.length > 0 && !isRebuild) {
                 let last = rows[rows.length - 1];
                 if (!last.querySelector('.sh-dai').dataset.val || !last.querySelector('.sh-hasil').value.trim()) {
                     Swal.fire('Perhatian', 'Isi Dai dan Hasil pada baris sebelumnya terlebih dahulu.', 'warning'); return;
@@ -775,10 +848,10 @@
             let html = `
                 <div class="flex flex-col md:flex-row gap-2 items-start md:items-center sharing-row mb-2 border-b pb-2">
                     <div class="relative w-full md:w-1/3">
-                        <input type="text" placeholder="-- Ketik Nama Dai --" class="w-full p-2 border rounded text-sm sh-dai bg-white focus:ring-1 focus:ring-teal-500" value="${displayName}" data-val="${initDai}" oninput="filterDai(this)" onfocus="filterDai(this)" onblur="onBlurDai(this)" required autocomplete="off">
+                        <input type="text" placeholder="-- Ketik Nama Dai --" class="w-full p-2 border rounded text-sm sh-dai bg-white focus:ring-1 focus:ring-teal-500" value="${escapeAttr(displayName)}" data-val="${escapeAttr(initDai)}" oninput="filterDai(this, false)" onfocus="filterDai(this, true)" onblur="onBlurDai(this)" required autocomplete="off">
                         <div class="dai-dropdown hidden absolute z-50 w-full bg-white border border-gray-200 mt-1 rounded-md shadow-xl max-h-48 overflow-y-auto"></div>
                     </div>
-                    <input type="text" placeholder="Hasil Sharing Singkat" class="w-full md:flex-1 p-2 border rounded text-sm sh-hasil" value="${initHasil}" required>
+                    <input type="text" placeholder="Hasil Sharing Singkat" class="w-full md:flex-1 p-2 border rounded text-sm sh-hasil" value="${escapeAttr(initHasil)}" required>
                     <button type="button" onclick="this.parentElement.remove()" class="text-red-500 bg-red-50 p-2 rounded hover:bg-red-500 hover:text-white transition w-full md:w-auto"><i class="fas fa-trash"></i> Hapus</button>
                 </div>`;
             container.insertAdjacentHTML('beforeend', html);
@@ -791,10 +864,10 @@
             if(val > max) { el.value = max; Swal.fire('Perhatian', 'Aktif \u2264 Jumlah Peserta', 'warning'); }
         }
 
-        function addHalaqahTarbiyah(initP='', initA='') {
+        function addHalaqahTarbiyah(initP='', initA='', isRebuild=false) {
             let container = document.getElementById('halaqah_tarbiyah_container');
             let rows = container.querySelectorAll('.row-hal');
-            if(rows.length > 0 && !initP) {
+            if(rows.length > 0 && !isRebuild) {
                 let last = rows[rows.length - 1];
                 if(!last.querySelector('.h-peserta').value || !last.querySelector('.h-aktif').value) {
                     Swal.fire('Perhatian', 'Isi data halaqah sebelumnya.', 'warning'); return;
@@ -803,8 +876,8 @@
             let html = `
                 <div class="grid grid-cols-2 gap-4 row-hal bg-white p-2 border rounded relative">
                     <button type="button" onclick="this.parentElement.remove(); calcHalaqahTarb();" class="absolute -right-2 -top-2 bg-red-500 text-white rounded-full w-5 h-5 flex items-center justify-center text-xs"><i class="fas fa-times"></i></button>
-                    <div><label class="text-xs text-gray-500">Jml Peserta *</label><input type="text" inputmode="numeric" class="w-full p-2 border rounded h-peserta numeric-only" value="${initP}" onchange="calcHalaqahTarb()" required></div>
-                    <div><label class="text-xs text-gray-500">Peserta Aktif *</label><input type="text" inputmode="numeric" class="w-full p-2 border rounded h-aktif numeric-only" value="${initA}" onchange="valAktif(this); calcHalaqahTarb();" required></div>
+                    <div><label class="text-xs text-gray-500">Jml Peserta *</label><input type="text" inputmode="numeric" class="w-full p-2 border rounded h-peserta numeric-only" value="${escapeAttr(initP)}" oninput="calcHalaqahTarb()" onchange="calcHalaqahTarb()" required></div>
+                    <div><label class="text-xs text-gray-500">Peserta Aktif *</label><input type="text" inputmode="numeric" class="w-full p-2 border rounded h-aktif numeric-only" value="${escapeAttr(initA)}" oninput="calcHalaqahTarb()" onchange="valAktif(this); calcHalaqahTarb();" required></div>
                 </div>`;
             container.insertAdjacentHTML('beforeend', html);
             calcHalaqahTarb();
@@ -818,10 +891,10 @@
             document.getElementById('c1_halaqah').value = h; document.getElementById('c1_peserta').value = p; document.getElementById('c1_aktif').value = a;
         }
 
-        function addHalaqahQuran(initJ='', initP='', initA='') {
+        function addHalaqahQuran(initJ='', initP='', initA='', isRebuild=false) {
             let container = document.getElementById('halaqah_quran_container');
             let rows = container.querySelectorAll('.row-hal');
-            if(rows.length > 0 && !initP) {
+            if(rows.length > 0 && !isRebuild) {
                 let last = rows[rows.length - 1];
                 if(!last.querySelector('.h-jenis').value || !last.querySelector('.h-peserta').value || !last.querySelector('.h-aktif').value) {
                     Swal.fire('Perhatian', 'Isi data halaqah sebelumnya.', 'warning'); return;
@@ -831,8 +904,8 @@
                 <div class="grid grid-cols-3 gap-2 row-hal bg-white p-2 border rounded relative">
                     <button type="button" onclick="this.parentElement.remove(); calcHalaqahQuran();" class="absolute -right-2 -top-2 bg-red-500 text-white rounded-full w-5 h-5 flex items-center justify-center text-xs z-10"><i class="fas fa-times"></i></button>
                     <div><label class="text-xs text-gray-500">Jenis *</label><select class="w-full p-2 border rounded h-jenis" onchange="calcHalaqahQuran()" required><option value="">-Pilih-</option><option value="Dirosa" ${initJ==='Dirosa'?'selected':''}>Dirosa</option><option value="Tahsin" ${initJ==='Tahsin'?'selected':''}>Tahsin</option></select></div>
-                    <div><label class="text-xs text-gray-500">Peserta *</label><input type="text" inputmode="numeric" class="w-full p-2 border rounded h-peserta numeric-only" value="${initP}" onchange="calcHalaqahQuran()" required></div>
-                    <div><label class="text-xs text-gray-500">Aktif *</label><input type="text" inputmode="numeric" class="w-full p-2 border rounded h-aktif numeric-only" value="${initA}" onchange="valAktif(this); calcHalaqahQuran();" required></div>
+                    <div><label class="text-xs text-gray-500">Peserta *</label><input type="text" inputmode="numeric" class="w-full p-2 border rounded h-peserta numeric-only" value="${escapeAttr(initP)}" oninput="calcHalaqahQuran()" onchange="calcHalaqahQuran()" required></div>
+                    <div><label class="text-xs text-gray-500">Aktif *</label><input type="text" inputmode="numeric" class="w-full p-2 border rounded h-aktif numeric-only" value="${escapeAttr(initA)}" oninput="calcHalaqahQuran()" onchange="valAktif(this); calcHalaqahQuran();" required></div>
                 </div>`;
             container.insertAdjacentHTML('beforeend', html);
             calcHalaqahQuran();
@@ -847,6 +920,31 @@
             document.getElementById('c2_dirosa_halaqah').value = hD; document.getElementById('c2_dirosa_peserta').value = pD; document.getElementById('c2_dirosa_aktif').value = aD;
             document.getElementById('c2_tahsin_halaqah').value = hT; document.getElementById('c2_tahsin_peserta').value = pT; document.getElementById('c2_tahsin_aktif').value = aT;
             document.getElementById('c2_total_halaqah').value = hD+hT; document.getElementById('c2_total_peserta').value = pD+pT; document.getElementById('c2_total_aktif').value = aD+aT;
+        }
+
+        function getHalaqahTarbiyahRincian() {
+            let rows = document.querySelectorAll('#halaqah_tarbiyah_container .row-hal');
+            if(rows.length === 0) return "-";
+            let arr = [];
+            rows.forEach((r, idx) => {
+                let p = r.querySelector('.h-peserta').value.trim() || '0';
+                let a = r.querySelector('.h-aktif').value.trim() || '0';
+                arr.push(`Halaqah ${idx + 1} - Peserta: ${p} - Aktif: ${a}`);
+            });
+            return arr.join("\n");
+        }
+
+        function getHalaqahQuranRincian() {
+            let rows = document.querySelectorAll('#halaqah_quran_container .row-hal');
+            if(rows.length === 0) return "-";
+            let arr = [];
+            rows.forEach(r => {
+                let j = r.querySelector('.h-jenis').value.trim();
+                let p = r.querySelector('.h-peserta').value.trim() || '0';
+                let a = r.querySelector('.h-aktif').value.trim() || '0';
+                arr.push(`${j} - Peserta: ${p} - Aktif: ${a}`);
+            });
+            return arr.join("\n");
         }
 
         function handleFilesUpload(e) {
@@ -967,12 +1065,14 @@
             }, 250); 
         }
 
-        function filterDai(input) {
+        function filterDai(input, isFocus=false) {
             let val = input.value.toLowerCase();
             let dropdown = input.nextElementSibling;
             dropdown.innerHTML = '';
             
-            input.dataset.val = "";
+            if (!isFocus) {
+                input.dataset.val = "";
+            }
         
             let filtered = initDaiList.filter(d => 
                 d.id && d.id.trim() !== '' && 
@@ -1006,6 +1106,9 @@
         });
         
         function submitLaporan() {
+            calcHalaqahTarb();
+            calcHalaqahQuran();
+
             let form = document.getElementById('laporan-form');
             if(!form.checkValidity()) {
                 let firstInvalid = form.querySelector(':invalid');
@@ -1035,7 +1138,7 @@
             let payload = {
                 id_pengguna: currentUser.dai_id,
                 nama_dai: currentUser.nama_dai,
-                bulan_laporan: document.getElementById('lbl_bulan').innerText,
+                bulan_laporan: currentBulan || document.getElementById('lbl_bulan').textContent,
                 amanah: document.getElementById('amanah').value,
                 files: uploadedFilesBase64,
                 existing_file_urls: document.getElementById('existing_file_urls').value,
@@ -1048,9 +1151,11 @@
                 sharing_dai_rincian: d_sharing.rincian,    
 
                 c1_halaqah: document.getElementById('c1_halaqah').value, c1_peserta: document.getElementById('c1_peserta').value, c1_aktif: document.getElementById('c1_aktif').value,
+                c1_rincian: getHalaqahTarbiyahRincian(),
                 c2_dirosa_halaqah: document.getElementById('c2_dirosa_halaqah').value, c2_dirosa_peserta: document.getElementById('c2_dirosa_peserta').value, c2_dirosa_aktif: document.getElementById('c2_dirosa_aktif').value,
                 c2_tahsin_halaqah: document.getElementById('c2_tahsin_halaqah').value, c2_tahsin_peserta: document.getElementById('c2_tahsin_peserta').value, c2_tahsin_aktif: document.getElementById('c2_tahsin_aktif').value,
                 c2_total_halaqah: document.getElementById('c2_total_halaqah').value, c2_total_peserta: document.getElementById('c2_total_peserta').value, c2_total_aktif: document.getElementById('c2_total_aktif').value,
+                c2_rincian: getHalaqahQuranRincian(),
                 
                 khotbah_jumat: document.getElementById('khotbah_jumat').value, taklim_tablig: document.getElementById('taklim_tablig').value,
                 silaturahmi_internal_jml: d_sila_in.jml, silaturahmi_internal_rincian: d_sila_in.rincian, silaturahmi_eksternal_jml: d_sila_ex.jml, silaturahmi_eksternal_rincian: d_sila_ex.rincian,
